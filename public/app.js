@@ -351,20 +351,52 @@ function renderAll() {
 
 /* ------------------------------------------------------------------ loading */
 
+let staticMode = false;
+
+async function fetchJson(apiPath, staticPath) {
+  // Try the live API first (works when served by the Node server). Fall back to
+  // a bundled static JSON file so the site also works on GitHub Pages.
+  try {
+    const res = await fetch(apiPath, { cache: 'no-store' });
+    if (res.ok) return { data: await res.json(), source: 'api' };
+  } catch (_) { /* no backend */ }
+  const res = await fetch(staticPath, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`HTTP ${res.status} loading ${staticPath}`);
+  staticMode = true;
+  return { data: await res.json(), source: 'static' };
+}
+
 async function loadData() {
-  const res = await fetch('/api/data');
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  state.data = await res.json();
+  const { data } = await fetchJson('/api/data', 'data/bulletins.json');
+  state.data = data;
   state.lastFetched = state.data.meta.fetchedAt;
   renderAll();
   hideError();
 }
 
 async function pollStatus() {
+  if (staticMode) {
+    setDot('fresh');
+    const when = state.data?.meta?.fetchedAt;
+    $('statusText').textContent = when
+      ? `Static snapshot · updated ${relTime(when)}`
+      : 'Static snapshot';
+    const btn = $('refreshBtn');
+    if (btn) {
+      btn.querySelector('.btn-label').textContent = 'Snapshot';
+      btn.title = 'This site is a static snapshot; data refreshes when the repository is updated.';
+    }
+    return;
+  }
   let s;
   try {
     s = await fetch('/api/status').then((r) => r.json());
-  } catch (_) { return; }
+  } catch (_) {
+    // Backend disappeared; switch to static status display.
+    staticMode = true;
+    pollStatus();
+    return;
+  }
   const stale = Date.now() - Date.parse(s.fetchedAt || 0) > 12 * 3600 * 1000;
   setDot(s.isRefreshing ? 'busy' : stale ? 'stale' : 'fresh');
   $('statusText').textContent = s.isRefreshing
@@ -380,6 +412,10 @@ async function pollStatus() {
 
 async function doRefresh() {
   if (state.refreshing) return;
+  if (staticMode) {
+    toast('This is a static snapshot. Data refreshes when the repository is updated.');
+    return;
+  }
   state.refreshing = true;
   const btn = $('refreshBtn');
   btn.disabled = true;
@@ -599,9 +635,8 @@ function renderN400() {
 }
 
 async function loadN400() {
-  const res = await fetch('/api/n400');
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  state.n400 = await res.json();
+  const { data } = await fetchJson('/api/n400', 'data/n400.json');
+  state.n400 = data;
   if (!state.n400.snapshots?.length) throw new Error('No N-400 snapshots available');
   state.n400Fetched = state.n400.meta.fetchedAt;
   renderN400();
